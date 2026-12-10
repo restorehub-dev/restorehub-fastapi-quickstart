@@ -1,6 +1,6 @@
 # Restore Hub: FastAPI quickstart
 
-[![CI](https://github.com/{{GH_ORG}}/restorehub-fastapi-quickstart/actions/workflows/ci.yml/badge.svg)](https://github.com/{{GH_ORG}}/restorehub-fastapi-quickstart/actions/workflows/ci.yml)
+[![CI](https://github.com/restorehub-dev/restorehub-fastapi-quickstart/actions/workflows/ci.yml/badge.svg)](https://github.com/restorehub-dev/restorehub-fastapi-quickstart/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Two endpoints for a Python backend behind the [Restore Hub](https://restorehub.net) "Login with Discord" widget:
@@ -37,6 +37,6 @@ Front end (any page on an allowed origin):
 - The `restorehub` PyPI SDK is not published yet, so this uses `httpx` directly. Swap in the SDK when it ships.
 - Dispatch on `event["type"]`: `member.verified`, `member.unverified`, `member.token_revoked`, `member.joined_guild`,
   `member.left_guild`, `member.role_changed`, `pull.completed`, `pull.failed`. See the
-  [Express quickstart](https://github.com/{{GH_ORG}}/restorehub-express-webhooks-quickstart) for per-event handlers.
+  [Express quickstart](https://github.com/restorehub-dev/restorehub-express-webhooks-quickstart) for per-event handlers.
 
 Docs: https://restorehub.net/docs
