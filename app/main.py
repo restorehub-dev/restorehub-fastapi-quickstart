@@ -5,10 +5,12 @@ import os
 import time
 
 import httpx
+from authlib.integrations.starlette_client import OAuth, OAuthError
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
+from fastapi.responses import RedirectResponse
+from starlette.middleware.sessions import SessionMiddleware
 
-API_URL = os.environ.get("RESTOREHUB_API_URL", "https://api.restorehub.net/api/v1")
+ISSUER = os.environ.get("RESTOREHUB_ISSUER", "https://api.restorehub.net/api/oauth2")
 
 
 def verify_signature(secret: str, raw: bytes, header: str | None, tolerance: int = 300, now: float | None = None) -> bool:
@@ -25,25 +27,62 @@ def verify_signature(secret: str, raw: bytes, header: str | None, tolerance: int
 
 def create_app(transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
     app = FastAPI(title="Restore Hub FastAPI quickstart")
+    # Signed cookie session: holds PKCE verifier/state/nonce during login, then the user.
+    app.add_middleware(SessionMiddleware, secret_key=os.environ["SESSION_SECRET"], https_only=os.environ.get("HTTPS_ONLY") == "1")
+
+    # Login with Restore Hub: standard OIDC (discovery, code + PKCE S256, id_token checked against JWKS + nonce).
+    oauth = OAuth()
+    secret = os.environ.get("RESTOREHUB_CLIENT_SECRET") or None
+    oauth.register(
+        "restorehub",
+        client_id=os.environ["RESTOREHUB_CLIENT_ID"],
+        client_secret=secret,
+        server_metadata_url=f"{ISSUER}/.well-known/openid-configuration",
+        code_challenge_method="S256",
+        client_kwargs={
+            "scope": os.environ.get("RESTOREHUB_SCOPE", "openid profile email guilds"),
+            # No secret = public PKCE client.
+            "token_endpoint_auth_method": "client_secret_post" if secret else "none",
+            **({"transport": transport} if transport else {}),
+        },
+    )
+
+    @app.get("/login")
+    async def login(request: Request):
+        return await oauth.restorehub.authorize_redirect(request, str(request.url_for("auth_callback")))
+
+    @app.get("/auth/callback")
+    async def auth_callback(request: Request):
+        try:
+            token = await oauth.restorehub.authorize_access_token(request)
+        except OAuthError as e:
+            raise HTTPException(401, e.error) from e
+        claims = token["userinfo"]  # verified id_token claims; sub = Discord user id
+        # guilds come from /userinfo (with the guilds scope), not the id_token.
+        info = await oauth.restorehub.userinfo(token=token)
+        request.session["user"] = {
+            "sub": claims["sub"],
+            "name": claims.get("name"),
+            "email": claims.get("email"),
+            "server_id": claims.get("restorehub_server_id"),
+            "guilds": [{"id": g.get("id"), "name": g.get("name")} for g in info.get("guilds") or []],
+        }
+        return RedirectResponse("/me", 303)
+
+    @app.get("/me")
+    async def me(request: Request):
+        user = request.session.get("user")
+        if not user:
+            raise HTTPException(401, "not signed in: visit /login")
+        return user
+
+    @app.post("/logout")
+    async def logout(request: Request):
+        request.session.clear()
+        return {"ok": True}
+
     # shortcut: in-memory dedupe, lost on restart and per-process; use Redis/DB in production.
     seen: set[str] = set()
-
-    class WidgetLogin(BaseModel):
-        token: str
-
-    @app.post("/auth/widget")
-    async def auth_widget(body: WidgetLogin):
-        # Never trust the browser's `user`: re-verify the widget JWT server-side (no API key needed).
-        async with httpx.AsyncClient(transport=transport, timeout=10) as client:
-            r = await client.post(f"{API_URL}/widget/verify-token", json={"token": body.token})
-        if r.status_code != 200 or not r.json().get("valid"):
-            raise HTTPException(401, "invalid widget token")
-        data = r.json()
-        server_id = os.environ.get("RESTOREHUB_SERVER_ID")
-        if server_id and data.get("serverId") != server_id:
-            raise HTTPException(401, "token is for another server")
-        # Issue your own session here (cookie/JWT). This sample just returns the identity.
-        return {"user": data["user"], "autoPull": data.get("autoPull")}
 
     @app.post("/webhooks/restorehub")
     async def webhook(request: Request):
